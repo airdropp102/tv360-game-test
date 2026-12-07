@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TV360 Bridge Tester</title>
+<style>
+  body { font-family: -apple-system, sans-serif; margin: 0; padding: 12px; background: #111; color: #eee; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  #status { padding: 8px; border-radius: 6px; margin-bottom: 10px; font-size: 13px; }
+  .ok { background: #14532d; } .bad { background: #7f1d1d; }
+  .case { background: #1e1e1e; border-radius: 8px; padding: 8px; margin-bottom: 8px; }
+  .case button { width: 100%; padding: 12px; font-size: 15px; border: 0; border-radius: 6px; background: #e50914; color: #fff; text-align: left; }
+  .case button:active { opacity: .7; }
+  .exp { font-size: 12px; color: #aaa; margin-top: 6px; line-height: 1.4; }
+  #logHead { display: flex; justify-content: space-between; align-items: center; margin-top: 14px; }
+  #logHead button { padding: 6px 12px; border-radius: 6px; border: 0; }
+  #log { background: #000; font-family: ui-monospace, Menlo, monospace; font-size: 11px; padding: 8px; border-radius: 6px; max-height: 40vh; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+  .cb { color: #4ade80; } .tx { color: #60a5fa; } .err { color: #f87171; }
+</style>
+</head>
+<body>
+<h1>TV360 Bridge Tester</h1>
+<div id="status"></div>
+<div id="cases"></div>
+<div id="logHead"><b>Log</b><button id="clear">Xoá log</button></div>
+<pre id="log"></pre>
+
+<script>
+// ---- Bridge ----
+const hasBridge = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.TV360Bridge);
+const statusEl = document.getElementById('status');
+statusEl.className = hasBridge && /tv360\.vn$/.test(location.hostname) ? 'ok' : 'bad';
+statusEl.textContent = `Bridge: ${hasBridge ? 'có' : 'KHÔNG có (cần mở trong WKWebView của app)'} · host: ${location.host} ${/tv360\.vn$/.test(location.hostname) ? '' : '· host KHÔNG chứa tv360.vn'}`;
+
+const logEl = document.getElementById('log');
+function log(cls, text) {
+  const s = document.createElement('span');
+  s.className = cls;
+  s.textContent = `[${new Date().toLocaleTimeString()}] ${text}\n`;
+  logEl.appendChild(s);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+document.getElementById('clear').onclick = () => { logEl.textContent = ''; };
+
+window.TV360BridgeCallback = r => log('cb', 'CB ' + JSON.stringify(r));
+
+// ---- ID không trùng: prefix ngẫu nhiên theo phiên + bộ đếm tăng dần ----
+const sessionPrefix = (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36)).slice(0, 8);
+const usedIds = new Set();
+let counter = 0;
+function newId(label = 'x') {
+  let id;
+  do { id = `${label}-${sessionPrefix}-${++counter}`; } while (usedIds.has(id));
+  usedIds.add(id);
+  return id;
+}
+
+function sendWithId(id, action, payload = {}) {
+  const msg = { v: 1, id, action, payload };
+  log('tx', 'SEND ' + JSON.stringify(msg).slice(0, 300));
+  if (!hasBridge) { log('err', 'Không có window.webkit.messageHandlers.TV360Bridge'); return; }
+  window.webkit.messageHandlers.TV360Bridge.postMessage(msg);
+}
+const send = (label, action, payload) => sendWithId(newId(label), action, payload);
+
+// ---- Ảnh test 1080x1920 ----
+function makeImage() {
+  const c = document.createElement('canvas'); c.width = 1080; c.height = 1920;
+  const x = c.getContext('2d');
+  x.fillStyle = '#e50914'; x.fillRect(0, 0, 1080, 1920);
+  x.fillStyle = '#fff'; x.font = '80px sans-serif'; x.fillText('TV360 test', 100, 300);
+  return c.toDataURL('image/png');
+}
+
+// ---- Các ca test ----
+const cases = [
+  ['1. getCapabilities', 'ok:true, actions [share,saveImage], targets [system,facebook_feed,facebook_story], facebookInstalled false trên simulator / true nếu có Facebook',
+    () => send('t1', 'getCapabilities')],
+  ['2. Action không hỗ trợ (foo)', 'ok:false, error:UNSUPPORTED',
+    () => send('t2', 'foo')],
+  ['3. Share system (url + text)', 'Hiện bảng chia sẻ. Đóng: CANCELLED. Chọn Copy: ok:true',
+    () => send('t3', 'share', { target: 'system', url: location.href, text: 'Thử chia sẻ' })],
+  ['4. Share system kèm ảnh', 'Bảng chia sẻ có kèm ảnh',
+    () => send('t4', 'share', { target: 'system', image: makeImage(), text: 'Ảnh test', url: location.href })],
+  ['5. saveImage', 'Lần đầu xin quyền Photos. Cho phép: ok:true, ảnh có trong Photos. Từ chối: FAILED',
+    () => send('t5', 'saveImage', { image: makeImage(), fileName: 'tv360-test' })],
+  ['6. Facebook Story (ảnh)', 'Chưa cài: NOT_INSTALLED. Đã cài: mở trình soạn Story, ok:true',
+    () => send('t6', 'share', { target: 'facebook_story', image: makeImage() })],
+  ['7. Facebook Feed (ảnh)', 'Chưa cài: NOT_INSTALLED. Đã cài: đăng xong ok:true; huỷ CANCELLED',
+    () => send('t7', 'share', { target: 'facebook_feed', image: makeImage() })],
+  ['8. Facebook Feed (url)', 'Đã cài: mở Facebook soạn bài. Chưa cài: chưa kiểm chứng, ghi lại kết quả trên simulator',
+    () => send('t8', 'share', { target: 'facebook_feed', url: location.href })],
+  ['9. Trùng id (gửi 2 lần cùng id)', 'Chỉ một dòng CB',
+    () => { const id = newId('dup'); sendWithId(id, 'getCapabilities'); sendWithId(id, 'getCapabilities'); }],
+  ['10. saveImage ảnh sai ("abc")', 'INVALID',
+    () => send('t10', 'saveImage', { image: 'abc' })],
+  ['11. saveImage fileName "../x"', 'INVALID',
+    () => send('t11', 'saveImage', { image: makeImage(), fileName: '../x' })],
+  ['12. Share url http://example.com', 'INVALID',
+    () => send('t12', 'share', { target: 'system', url: 'http://example.com' })],
+  ['13. Share system 2 lần liên tiếp (id khác nhau)', 'Lần hai trả FAILED khi bảng đầu còn mở; đóng bảng thì chia sẻ lại được',
+    () => {
+      const p = { target: 'system', url: location.href, text: 'Thử chia sẻ' };
+      send('t13a', 'share', p);
+      send('t13b', 'share', p);
+    }],
+];
+
+const root = document.getElementById('cases');
+for (const [title, expected, run] of cases) {
+  const d = document.createElement('div'); d.className = 'case';
+  const b = document.createElement('button'); b.textContent = title;
+  b.onclick = () => { try { run(); } catch (e) { log('err', String(e)); } };
+  const e = document.createElement('div'); e.className = 'exp'; e.textContent = 'Kết quả đúng: ' + expected;
+  d.append(b, e); root.appendChild(d);
+}
+</script>
+</body>
+</html>
